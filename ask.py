@@ -1,0 +1,214 @@
+"""Answer a question from your lecture notes and transcripts, citing course · date · time.
+
+python ask.py "推导式的结构是什么？"                      ask one question
+python ask.py --no-expand "..."                         only the retrieved chunks, no neighbouring 30 s windows
+python ask.py --prompt default "..."                    the looser prompt (strict is the default)
+python ask.py --file questions.txt --out answers.md     ask every line of a file, write a Markdown table
+python ask.py --index public_index "..."                ask the public demo lectures instead
+
+The chunks sent to Claude are your own lecture content; they go to the Claude API only for this answer.
+"""
+import argparse
+import os
+import re
+
+import anthropic
+
+from build_index import load_index, search
+from load_notes import format_time
+
+MODEL = "claude-haiku-5-5"
+MAX_TOKENS = 2048  # thinking tokens count towards this too
+PRICE_IN, PRICE_OUT = 0.10, 0.50  # USD per million tokens
+KIND_ZH = {"note": "笔记", "keypoint": "要点", "qa": "问答", "transcript": "录音"}
+TAG = re.compile(r"\[([A-Za-z0-9]+ \d{4}-\d{2}-\d{2} [^\[\]]+)\]")
+# fixed phrases the prompt asks for when the sources have no answer; refusal_eval.py counts these
+NO_ANSWER = ("资料里没有", "the sources do not", "the sources don't", "not in the sources")
+
+RULES = """You answer questions about the user's university lectures using only the sources given.
+- Use only facts stated in the sources. Do not guess.
+- If the sources do not answer the question, say so plainly: write 资料里没有 (or "The sources do not cover this" in English).
+- After every sentence, put the tag of the source it came from in square brackets, exactly as written
+  before that source, for example [COMP5712M 2026-10-06 12:35]. Use only tags that appear in the sources.
+- Answer in the language of the question."""
+STRICT = """
+- First check whether the sources contain a sentence that directly answers the question. If none does,
+  answer only 资料里没有 (or "The sources do not cover this"), then say in one sentence which source is
+  closest, with its tag.
+- Do not add anything from your own knowledge, not even to fill gaps between sources."""
+PROMPTS = {"default": RULES, "strict": RULES + STRICT}
+
+
+def tag_of(c):
+    """'COMP5712M 2026-10-06 12:35' for timed chunks, 'COMP5712M 2026-10-06 笔记:小标题' for note sections."""
+    code = c["id"].split("@")[0]
+    if c["t"] is not None:
+        where = format_time(c["t"])
+    elif c["kind"] == "note":
+        where = "笔记:" + re.sub(r"[\[\]]", "", c["section"] or "")[:30]
+    else:
+        where = KIND_ZH[c["kind"]]
+    return f"{code} {c['date']} {where}"
+
+
+def where_of(c):
+    """'COMP5712M · 2026-10-06 · 12:30–13:30（录音）' for the source list."""
+    code = c["id"].split("@")[0]
+    if c["t"] is None:
+        where = f"「{c['section']}」" if c["section"] else "-"
+    elif c.get("t_end") and c["t_end"] > c["t"]:
+        where = f"{format_time(c['t'])}–{format_time(c['t_end'])}"
+    else:
+        where = format_time(c["t"])
+    return f"{code} · {c['date']} · {where}（{KIND_ZH[c['kind']]}）"
+
+
+def neighbours(c, by_id):
+    """The transcript chunks just before and after c in the same lecture (None when there is none)."""
+    key, n = c["id"].rsplit("#c", 1)
+    return by_id.get(f"{key}#c{int(n) - 1}"), by_id.get(f"{key}#c{int(n) + 1}")
+
+
+def contexts(hits, expand, index_dir):
+    """Turn retrieved chunks into what the model sees: a list of dicts with a unique tag and text.
+
+    With expand, a transcript chunk also carries the 30 s windows on either side (unless that window was
+    retrieved itself), so the model reads a whole passage; the tag stays the retrieved chunk's time."""
+    by_id = {c["id"]: c for c in load_index(index_dir)[2]} if expand else {}
+    hit_ids = {c["id"] for _, c in hits}
+    out, seen = [], {}
+    for score, c in hits:
+        tag = tag_of(c)
+        seen[tag] = seen.get(tag, 0) + 1
+        if seen[tag] > 1:  # two chunks can start at the same second (a key point and a transcript window)
+            tag = f"{tag} #{seen[tag]}"
+        span = dict(c)
+        if expand and c["kind"] == "transcript":
+            prev, nxt = neighbours(c, by_id)
+            parts = [x for x in (prev,) if x and x["id"] not in hit_ids] + [c] + \
+                    [x for x in (nxt,) if x and x["id"] not in hit_ids]
+            span["text"] = " ".join(x["text"] for x in parts)
+            span["t"], span["t_end"] = parts[0]["t"], parts[-1]["t_end"]
+        out.append({"tag": tag, "score": score, "chunk": c, "span": span})
+    return out
+
+
+def build_prompt(question, ctx, prompt="strict"):
+    """Return (system, user): the rules, then each source under its tag, then the question."""
+    parts = []
+    for x in ctx:
+        head = f"[{x['tag']}] ({KIND_ZH[x['chunk']['kind']]}"
+        if x["span"]["kind"] == "transcript":
+            head += f", {format_time(x['span']['t'])}–{format_time(x['span']['t_end'])}"
+        parts.append(head + ")\n" + x["span"]["text"])
+    return PROMPTS[prompt], "Sources:\n\n" + "\n\n".join(parts) + f"\n\nQuestion: {question}"
+
+
+def is_no_answer(answer):
+    low = answer.lower()
+    return any(p in low for p in NO_ANSWER)
+
+
+def check_citations(answer, tags):
+    """Warnings about the [tag] citations in the answer."""
+    cited = TAG.findall(answer)
+    unknown = sorted(set(cited) - set(tags))
+    if unknown:
+        return [f"⚠ 引用了没给它的标签：{', '.join(unknown)}"]
+    if not cited and not is_no_answer(answer):
+        return ["⚠ 回答没标出处，也不是「资料里没有」"]
+    return []
+
+
+def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index"):
+    """Retrieve k chunks, ask Claude, return a dict with answer, sources, warnings and cost."""
+    hits = search(question, k, index_dir)
+    ctx = contexts(hits, expand, index_dir)
+    system, user = build_prompt(question, ctx, prompt)
+    resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS, system=system,
+                                  messages=[{"role": "user", "content": user}])
+    answer = "".join(b.text for b in resp.content if b.type == "text").strip()
+    warnings = []
+    if resp.stop_reason == "max_tokens":
+        warnings.append(f"⚠ 回答被截断了：用满了 max_tokens={MAX_TOKENS}（思考也算在里面）")
+    elif resp.stop_reason == "refusal":
+        warnings.append("⚠ 模型拒绝回答（stop_reason=refusal）")
+    if answer:
+        warnings += check_citations(answer, [x["tag"] for x in ctx])
+    order = list(dict.fromkeys(TAG.findall(answer)))  # first-appearance order, no repeats
+    by_tag = {x["tag"]: x for x in ctx}
+    sources = [by_tag[t] for t in order if t in by_tag]
+    usage = resp.usage
+    cost = (usage.input_tokens * PRICE_IN + usage.output_tokens * PRICE_OUT) / 1_000_000
+    return {"question": question, "answer": answer, "ctx": ctx, "sources": sources, "warnings": warnings,
+            "no_answer": is_no_answer(answer), "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens, "cost": cost}
+
+
+def show(r):
+    print(f"\n回答：\n{r['answer'] or '（没有文字）'}")
+    for w in r["warnings"]:
+        print(w)
+    print("\n出处：")
+    for x in r["sources"]:
+        print(f"  [{x['tag']}]  {where_of(x['chunk'])}")
+    if not r["sources"]:
+        print("  （没有引用）")
+    print("检索到的块：" + "  ".join(f"{x['tag']} {x['score']:.3f}" for x in r["ctx"]))
+    print(f"用量：输入 {r['input_tokens']} token，输出 {r['output_tokens']} token（含思考），约 ${r['cost']:.6f}")
+
+
+def cell(text):
+    """Make text safe for one Markdown table cell."""
+    return text.replace("|", "\\|").replace("\r", "").replace("\n", "<br>")
+
+
+def read_questions(path):
+    with open(path, encoding="utf-8-sig") as f:  # utf-8-sig drops the BOM Notepad may add
+        return [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+
+
+def ask_file(client, path, out, **kw):
+    rows, total = [], 0.0
+    questions = read_questions(path)
+    for i, q in enumerate(questions, 1):
+        print(f"[{i}/{len(questions)}] {q}")
+        r = ask(client, q, **kw)
+        total += r["cost"]
+        for w in r["warnings"]:
+            print("  " + w)
+        answer = r["answer"] + "".join(f"\n{w}" for w in r["warnings"])
+        refs = "<br>".join(where_of(x["chunk"]) for x in r["sources"])
+        rows.append(f"| {cell(q)} | {cell(answer)} | {refs} |  |")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("| 问题 | 回答 | 出处 | 对不对 |\n|---|---|---|---|\n" + "\n".join(rows) + "\n")
+    print(f"\n{len(questions)} 个问题写进了 {out}，一共约 ${total:.6f}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Ask questions about your lectures")
+    ap.add_argument("question", nargs="?", help="the question; leave out when using --file")
+    ap.add_argument("-k", type=int, default=5, help="how many chunks to retrieve")
+    ap.add_argument("--no-expand", action="store_true", help="do not add the neighbouring 30 s windows")
+    ap.add_argument("--prompt", choices=sorted(PROMPTS), default="strict")
+    ap.add_argument("--index", default="index", help="index folder from build_index.py")
+    ap.add_argument("--file", help="text file with one question per line")
+    ap.add_argument("--out", default="answers.md", help="where --file writes its table")
+    args = ap.parse_args()
+    if not args.question and not args.file:
+        ap.error("给一个问题，或者用 --file 给问题文件")
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit("没找到 ANTHROPIC_API_KEY：先 conda activate zth")
+    kw = dict(k=args.k, expand=not args.no_expand, prompt=args.prompt, index_dir=args.index)
+    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
+    try:
+        if args.file:
+            ask_file(client, args.file, args.out, **kw)
+        else:
+            show(ask(client, args.question, **kw))
+    except anthropic.APIError as e:
+        raise SystemExit(f"调用 Claude 失败：{type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    main()

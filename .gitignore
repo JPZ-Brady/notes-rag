@@ -1,0 +1,14 @@
+# Generated from private lecture material: never commit
+docs*.jsonl
+chunks.json
+index/
+answers*.md
+refusal*.md
+__pycache__/
+questions20.txt
+public_data/
+public_docs.jsonl
+public_index*/
+eval_answers.jsonl
+sweep_answers*.jsonl
+.env
