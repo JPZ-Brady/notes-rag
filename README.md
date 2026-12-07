@@ -2,6 +2,8 @@
 
 English | [中文](README.zh-CN.md)
 
+[![tests](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml/badge.svg)](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml)
+
 Question answering over lecture recordings with timestamped citations. Every sentence of an answer
 cites the course, date and time in the recording it is based on, so it can be checked against the
 source. Retrieval-augmented generation (RAG) is implemented directly on top of the
@@ -10,7 +12,9 @@ evaluated on public MIT OpenCourseWare lectures.
 
 **Results at a glance:** on a 30-question public evaluation with the default settings, Hit@5 is 77%
 and answer accuracy is 87% (LLM-judged). On my own lecture notes, the strict prompt refused 0 of 10
-answerable questions and answered 1 of 10 unanswerable ones.
+answerable questions and answered 1 of 10 unanswerable ones. Replacing the 128-token embedding
+model with multilingual-e5-small (512 tokens) raised Hit@1 from 53% to 73% on the same chunks
+(retrieval only, [below](#retrieval-keywords-hybrid-search-and-longer-input-embedding-models)).
 
 ## Example output
 
@@ -62,6 +66,10 @@ Design decisions:
 - **Time-overlap scoring.** A retrieved chunk counts as a hit when it comes from the correct lecture
   and its time span overlaps the reference span, so different window sizes can be compared on the
   same question set.
+- **Hybrid search without a framework.** `bm25.py` scores keywords (Chinese is split into
+  overlapping two-character pieces, so no word segmenter is needed) and reciprocal rank fusion
+  merges the keyword and embedding rankings, so their scores never need a common scale.
+  `--mode dense | bm25 | hybrid` works in `search.py`, `ask.py` and `eval.py`.
 
 ## Evaluation
 
@@ -92,12 +100,53 @@ Findings, and why the defaults remain 30-second windows with k=5:
   of 10 unanswerable ones; a less strict prompt refused 2 of 10 answerable questions
   (`refusal_eval.py`).
 
+### Retrieval: keywords, hybrid search and longer-input embedding models
+
+Run on 2026-12-07 with `python sweep.py --group retrieval`: retrieval only, no API calls, full output
+in [`results-retrieval.md`](results-retrieval.md). Same 30 questions, k=5. "Chunks cut off" is the
+share of chunks longer than the embedding model reads; only their start is embedded. Re-running the
+window/k sweep above on the same code reproduced its hit rates exactly.
+
+| Change | Embedding model (reads up to) | Retrieval | Chunks cut off | Window (s) | Hit@1 | Hit@3 | Hit@5 | MRR |
+|---|---|---|---|---|---|---|---|---|
+| Baseline | MiniLM (128 tokens) | dense | 12% | 30 | 53% | 73% | 77% | 0.63 |
+| BM25 only | – | keywords | – | 30 | 53% | 87% | 90% | 0.68 |
+| Hybrid | MiniLM (128 tokens) | BM25 + dense, RRF | 12% | 30 | 57% | 83% | 90% | 0.71 |
+| Longer input | multilingual-e5-small (512 tokens) | dense | 0% | 30 | **73%** | 87% | 87% | **0.79** |
+| Longer input | bge-m3 (8192 tokens) | dense | 0% | 30 | 67% | 87% | 90% | 0.77 |
+| Longer input, 60 s windows | bge-m3 (8192 tokens) | dense | 0% | 60 | 77% | 87% | 93% | 0.83 |
+| Hybrid | bge-m3 (8192 tokens) | BM25 + dense, RRF | 0% | 30 | 60% | 87% | 93% | 0.74 |
+
+What this shows:
+
+- **The embedding model was the bottleneck.** On the same 30-second chunks, multilingual-e5-small
+  (118M parameters, a 0.47 GB download) ranks the right passage first for 22 of 30 questions instead
+  of 16. It reads 512 tokens, so no chunk is cut off.
+- **Keywords matter for lecture captions.** BM25 alone matches the baseline at Hit@1 and beats it at
+  Hit@3 and Hit@5. Part of this is the question set: the questions were drafted from the captions,
+  so they reuse the lecturer's words.
+- **Hybrid search helps a weak embedding model, not a strong one.** With MiniLM it lifts MRR from
+  0.63 to 0.71 and finds the slicing question Q23 that the baseline missed. With bge-m3 it raises
+  Hit@5 (90% to 93%) but lowers Hit@1 (67% to 60%): equal-weight fusion lets the keyword ranking's
+  top chunk, often the wrong one, outrank a correct embedding match.
+- **The 60-second row is not a fair win.** A longer window overlaps the reference span more easily,
+  as in the first table. Now that bge-m3 reads whole 60-second windows, the window size can be
+  settled on answer accuracy instead.
+- **Sample size.** One question is 3.3 points. e5-small and bge-m3 are 2 questions apart at Hit@1,
+  which is noise; the 6-question gap to the baseline is the clearest result here.
+
+The defaults stay MiniLM and dense retrieval until the answers are judged with the new models
+(about $0.015 per setting with Haiku).
+
 ## Limitations and next steps
 
-- The 128-token embedding limit also affects 56% of the chunks from my own notes. The next
-  experiment is an embedding model with a longer input window, followed by a re-run of `sweep.py`.
-- At k=5, retrieval misses 7 of 30 questions, including exact-syntax questions such as string
-  slicing (Q23, Q24). Hybrid search (BM25 + embeddings) or a reranker are the next candidates.
+- Judge answers for multilingual-e5-small and bge-m3 (`python sweep.py --group retrieval --judge
+  --only ...`); if accuracy holds, make e5-small the default. The 128-token limit also cuts off 56%
+  of the chunks from my own notes, so `refusal_eval.py` needs a re-run there too.
+- The baseline misses 7 of 30 questions at k=5, including string slicing (Q23, Q24); bge-m3 misses
+  3 and hybrid bge-m3 misses 2. Of the four settings whose misses were listed one by one, Q29 is
+  missed by all four and Q30 by three, so their reference spans should be checked by hand. A
+  weighted fusion or a reranker is the next retrieval experiment.
 - The strict prompt can over-refuse: in a 3-question spot check on my own notes, it declined one
   question whose answer was in the notes.
 
@@ -116,6 +165,10 @@ $env:ANTHROPIC_API_KEY = "..."
 python ask.py --index public_index "What does a computer do?"
 python eval.py --judge                                   # answer accuracy, a few cents
 python sweep.py --judge                                  # results table (my run: $0.08)
+python sweep.py --group retrieval                        # BM25, hybrid, e5-small, bge-m3; free, but the
+                                                         # first run downloads about 5 GB of models
+python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
+python -m unittest -v test_notes_rag                     # 20 offline tests: no key, no model download
 
 # your own lectures (output of the lecture-notes pipeline)
 python load_notes.py --src ..\lecture-notes

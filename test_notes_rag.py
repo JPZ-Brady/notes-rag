@@ -7,6 +7,7 @@ python -m unittest -v test_notes_rag
 """
 import json
 import os
+import sys
 import tempfile
 import unittest
 import zlib
@@ -177,6 +178,26 @@ class IndexTests(IndexFixture):
     def test_unknown_mode_is_an_error(self):
         with self.assertRaises(ValueError):
             build_index.search("x", 1, self.index, "fuzzy")
+
+
+class LoadModelTests(unittest.TestCase):
+    def test_only_one_model_is_kept_in_memory(self):
+        loaded = []
+
+        class FakeSentenceTransformer(FakeModel):
+            def __init__(self, name):
+                super().__init__()
+                loaded.append(name)
+
+        fake_module = type(sys)("sentence_transformers")
+        fake_module.SentenceTransformer = FakeSentenceTransformer
+        with mock.patch.dict(sys.modules, {"sentence_transformers": fake_module}), \
+                mock.patch.dict(build_index._models, clear=True), mock.patch("builtins.print"):
+            first = build_index.load_model("a")
+            self.assertIs(build_index.load_model("a"), first)  # cached, not loaded again
+            build_index.load_model("b")
+            self.assertEqual(list(build_index._models), ["b"])
+        self.assertEqual(loaded, ["a", "b"])
 
 
 class E5PrefixTests(IndexFixture):

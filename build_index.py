@@ -15,6 +15,7 @@ Usage:
 import argparse
 import datetime
 import functools
+import gc
 import hashlib
 import json
 import os
@@ -33,13 +34,27 @@ MODES = ("dense", "bm25", "hybrid")
 # Models trained with a fixed prefix on queries and on passages retrieve worse without it:
 # model name -> (query prefix, passage prefix). Models not listed get no prefix.
 PREFIXES = {f"intfloat/multilingual-e5-{size}": ("query: ", "passage: ") for size in ("small", "base", "large")}
-_models = {}
+_models = {}  # holds at most one model, see load_model
 
 
 def load_model(name):
-    # imported here because loading torch takes a few seconds
-    from sentence_transformers import SentenceTransformer
+    """Load an embedding model, keeping only one in memory at a time.
+
+    sweep.py loads MiniLM, e5-small and bge-m3 in turn; kept together they no longer fit a 4 GB GPU
+    (a real run ran out of CUDA memory building the bge-m3 index), so the previous model is dropped
+    and its GPU memory handed back before the next one loads."""
     if name not in _models:
+        if _models:
+            _models.clear()
+            gc.collect()
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass
+        # imported here because loading torch takes a few seconds
+        from sentence_transformers import SentenceTransformer
         model = SentenceTransformer(name)
         print(f"模型：{name}，每块最多看 {model.max_seq_length} 个 token，多出来的截掉")
         _models[name] = model
@@ -140,7 +155,7 @@ def report(chunks, model, passage_prefix=""):
     (only their start is embedded). Returns the share of all chunks that are cut off that way."""
     total_over = 0
     print("\n类型" + " " * 8 + rjust_w("块数", 6) + rjust_w("平均token", 10)
-          + rjust_w(f"超过{model.max_seq_length}", 8) + rjust_w("占比", 8))
+          + rjust_w(f"超过{model.max_seq_length}", 10) + rjust_w("占比", 8))
     for kind in ("note", "keypoint", "qa", "transcript"):
         texts = [passage_prefix + c["text"] for c in chunks if c["kind"] == kind]
         if not texts:
@@ -148,7 +163,7 @@ def report(chunks, model, passage_prefix=""):
         lengths = [len(model.tokenizer(t)["input_ids"]) for t in texts]
         over = sum(n > model.max_seq_length for n in lengths)
         total_over += over
-        print(f"{kind:<12}{len(texts):>6}{sum(lengths) // len(lengths):>10}{over:>8}{over / len(texts):>8.0%}")
+        print(f"{kind:<12}{len(texts):>6}{sum(lengths) // len(lengths):>10}{over:>10}{over / len(texts):>8.0%}")
     return total_over / len(chunks) if chunks else 0.0
 
 
