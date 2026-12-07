@@ -2,20 +2,26 @@
 
 English | [中文](README.zh-CN.md)
 
+[![tests](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml/badge.svg)](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml)
+
 Question answering over lecture recordings with timestamped citations. Every sentence of an answer
 cites the course, date and time in the recording it is based on, so it can be checked against the
 source. Retrieval-augmented generation (RAG) is implemented directly on top of the
 [lecture-notes](https://github.com/JPZ-Brady/lecture-notes) pipeline, without a RAG framework, and
 evaluated on public MIT OpenCourseWare lectures.
 
-**Results at a glance:** on a 30-question public evaluation with the default settings, Hit@5 is 77%
-and answer accuracy is 87% (LLM-judged). On my own lecture notes, the strict prompt refused 0 of 10
-answerable questions and answered 1 of 10 unanswerable ones.
+**Results at a glance:** on a 30-question public evaluation, replacing the original 128-token
+embedding model (multilingual MiniLM) with multilingual-e5-small (512 tokens) raised Hit@1 from 53%
+to 73% and answer accuracy from 87% to 97% (LLM-judged), with the same chunks and prompt
+([details](#retrieval-keywords-hybrid-search-and-longer-input-embedding-models)). e5-small is now
+the default. On 20 questions about my own lecture notes, the strict prompt refused none of the 11
+answerable ones and answered none of the 9 unanswerable ones, with either embedding model.
 
 ## Example output
 
-Two answers from the evaluation run (`sweep.py --judge`, default settings, log
-`sweep_answers_w30_k5.jsonl`), reproduced verbatim:
+Answers from the evaluation runs, reproduced verbatim from the logs. Q15 and the first Q23 answer
+come from the first run, with the original MiniLM model; the second Q23 answer comes from the judged
+run with multilingual-e5-small (log `sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl`):
 
 ```
 Q15  What is the difference between a single equals sign and a double equals sign?
@@ -27,11 +33,19 @@ Q15  What is the difference between a single equals sign and a double equals sig
      judge: correct (reference passage 14:44-15:02)
 
 Q23  For s = 'abcdefgh', what does the slice s[3:6] return?
+     MiniLM:
      The sources do not cover this. The closest is the lecture segment on indexing strings with
      square brackets [MIT6001 2016-09-03 04:43], which explains single-character indexing but
      not slicing.
      judge: incorrect (retrieval missed the passage at 08:31-09:14; the strict prompt refused
      instead of guessing "def")
+
+     multilingual-e5-small:
+     The slice `s[3:6]` returns `'def'`. It starts at index 3 (d), takes e and f, and stops
+     before index 6, so g is not included [MIT6001 2016-09-03 08:31]. The lecture explains that
+     the slice goes up to stop minus 1, so the character at position 6 is excluded
+     [MIT6001 2016-09-03 08:31].
+     judge: correct (both citations point into the reference passage 08:31-09:14)
 ```
 
 ## Architecture
@@ -42,7 +56,7 @@ lecture notes (JSON) + transcripts (SRT)
         ▼                     each keeping course · date · time
    docs.jsonl
         │  build_index.py     transcript lines merged into 30 s windows; long note sections
-        ▼                     split at sentence ends; multilingual MiniLM embeddings
+        ▼                     split at sentence ends; multilingual-e5-small embeddings
    index/ (chunks.json, embeddings.npy, meta.json)
         │  ask.py             top-k by cosine similarity → neighbouring 30 s windows added
         ▼                     → Claude (claude-haiku-5-5) answers only from the sources
@@ -62,12 +76,18 @@ Design decisions:
 - **Time-overlap scoring.** A retrieved chunk counts as a hit when it comes from the correct lecture
   and its time span overlaps the reference span, so different window sizes can be compared on the
   same question set.
+- **Hybrid search without a framework.** `bm25.py` scores keywords (Chinese is split into
+  overlapping two-character pieces, so no word segmenter is needed) and reciprocal rank fusion
+  merges the keyword and embedding rankings, so their scores never need a common scale.
+  `--mode dense | bm25 | hybrid` works in `search.py`, `ask.py` and `eval.py`.
 
 ## Evaluation
 
 Dataset: `eval_public.jsonl`, 30 questions on MIT 6.0001 (Fall 2016) lectures 1–3, each with a
 reference answer and the time span in the recording that answers it. The questions were drafted by
 an AI assistant from the captions and have not been individually reviewed by a person.
+
+The first sweep ([`results.md`](results.md)) used the original embedding model, multilingual MiniLM:
 
 | Change | Window (s) | k | Hit@1 | Hit@3 | Hit@k | Answer accuracy | Cost (USD) |
 |---|---|---|---|---|---|---|---|
@@ -88,16 +108,98 @@ Findings, and why the defaults remain 30-second windows with k=5:
   ranked low.
 - The same model (claude-haiku-5-5) writes and grades the answers, and the questions are
   unreviewed, so answer accuracy is an approximate signal only.
-- On my own lecture notes, the strict prompt refused 0 of 10 answerable questions and answered 1
-  of 10 unanswerable ones; a less strict prompt refused 2 of 10 answerable questions
-  (`refusal_eval.py`).
+- On my own lecture notes (`refusal_eval.py`, 20 questions), the strict prompt refused 0 of 11
+  answerable questions and answered 0 of 9 unanswerable ones, with MiniLM and with e5-small. The
+  set first had 10 and 10: one question listed as unanswerable (the late-submission penalty) turned
+  out to be stated in the notes, and every run answered it, so these numbers count it as answerable.
+  The less strict prompt was counted as refusing 2 answerable questions with MiniLM and none with
+  e5-small, but both MiniLM answers did answer from the notes and only added that the notes say no
+  more, so that difference is mostly wording.
+
+### Retrieval: keywords, hybrid search and longer-input embedding models
+
+Run on 2026-12-07, same 30 questions, k=5. Hit rates come from `python sweep.py --group retrieval`
+(no API calls, full output in [`results-retrieval.md`](results-retrieval.md)). Four settings were
+then re-run with `--judge`, which answers and grades every question ($0.053 in total, output in
+[`results-retrieval-judged.md`](results-retrieval-judged.md)); the re-run reproduced every hit rate.
+"Chunks cut off" is the share of chunks longer than the embedding model reads; only their start is
+embedded. Re-running the window/k sweep above on the same code also reproduced its hit rates exactly.
+
+| Change | Embedding model (reads up to) | Retrieval | Chunks cut off | Window (s) | Hit@1 | Hit@3 | Hit@5 | MRR | Answer accuracy |
+|---|---|---|---|---|---|---|---|---|---|
+| Baseline | MiniLM (128 tokens) | dense | 12% | 30 | 53% | 73% | 77% | 0.63 | 87% |
+| BM25 only | – | keywords | – | 30 | 53% | 87% | 90% | 0.68 | not judged |
+| Hybrid | MiniLM (128 tokens) | BM25 + dense, RRF | 12% | 30 | 57% | 83% | 90% | 0.71 | not judged |
+| **Longer input (new default)** | multilingual-e5-small (512 tokens) | dense | 0% | 30 | **73%** | 87% | 87% | **0.79** | **97%** |
+| Longer input | bge-m3 (8192 tokens) | dense | 0% | 30 | 67% | 87% | 90% | 0.77 | 93% |
+| Longer input, 60 s windows | bge-m3 (8192 tokens) | dense | 0% | 60 | 77% | 87% | 93% | 0.83 | not judged |
+| Hybrid | bge-m3 (8192 tokens) | BM25 + dense, RRF | 0% | 30 | 60% | 87% | 93% | 0.74 | **97%** |
+
+What this shows:
+
+- **Better retrieval became better answers.** e5-small answers 29 of 30 questions correctly, against
+  26 for the baseline. The three it gains (Q3 on the square-root update, Q23 and Q24 on slicing) are
+  questions the baseline answered with "the sources do not cover this"; no question went the other
+  way. In all four judged settings, every answer judged wrong says that the sources do not cover the
+  question or its key point, which points to retrieval rather than to the prompt.
+- **The embedding model was the bottleneck.** On the same 30-second chunks, multilingual-e5-small
+  (118M parameters, a 0.47 GB download) ranks the right passage first for 22 of 30 questions instead
+  of 16. It reads 512 tokens, so no chunk is cut off.
+- **Keywords matter for lecture captions.** BM25 alone matches the baseline at Hit@1 and beats it at
+  Hit@3 and Hit@5. Part of this is the question set: the questions were drafted from the captions,
+  so they reuse the lecturer's words.
+- **Hybrid search helps a weak embedding model, not a strong one.** With MiniLM it lifts MRR from
+  0.63 to 0.71 and finds the slicing question Q23 that the baseline missed. With bge-m3 it raises
+  Hit@5 (90% to 93%) but lowers Hit@1 (67% to 60%): equal-weight fusion lets the keyword ranking's
+  top chunk, often the wrong one, outrank a correct embedding match.
+- **The 60-second row is not a fair win.** A longer window overlaps the reference span more easily,
+  as in the first table. Now that bge-m3 reads whole 60-second windows, the window size can be
+  settled on answer accuracy instead.
+- **Sample size.** One question is 3.3 points. e5-small and bge-m3 are 2 questions apart at Hit@1
+  and 1 apart in answer accuracy, which is noise; the gap to the baseline (6 questions at Hit@1, 3 in
+  answer accuracy) is the clearest result here.
+
+**multilingual-e5-small with dense retrieval is now the default.** It ties hybrid bge-m3 for the best
+answer accuracy, has the highest Hit@1 and MRR at 30-second windows, needs no fusion step, and is a
+0.47 GB model instead of about 2.3 GB. An index records the model it was built with in `meta.json`,
+so an index built with MiniLM keeps working; running `build_index.py` again re-embeds it with
+e5-small.
+
+### Reranking
+
+A cross-encoder reads the question and one chunk together, so it can judge relevance more closely
+than comparing two separately computed vectors, at the cost of one model call per candidate. With
+`--rerank MODEL`, the first stage returns its top 20 and the cross-encoder re-orders them. Run on
+2026-12-07 with `python sweep.py --group rerank` (retrieval only, no API calls, on a 4 GB laptop GPU;
+full output in [`results-rerank.md`](results-rerank.md)), e5-small, 30-second windows, k=5:
+
+| Change | Reranker | Hit@1 | Hit@3 | Hit@5 | MRR |
+|---|---|---|---|---|---|
+| e5-small (default) | – | 73% | 87% | 87% | 0.79 |
+| Hybrid (BM25 + e5-small) | – | 57% | 87% | 90% | 0.71 |
+| e5-small + reranker | mmarco-mMiniLMv2 (118M parameters, 0.47 GB) | 73% | 90% | 97% | 0.82 |
+| e5-small + reranker | bge-reranker-v2-m3 (568M parameters, 2.3 GB) | **77%** | **93%** | **100%** | **0.86** |
+| Hybrid + reranker | bge-reranker-v2-m3 | 77% | 93% | 97% | 0.86 |
+
+- With bge-reranker-v2-m3, every reference passage is in the top 5, including Q29 and Q30, which earlier
+  settings missed. The gap to e5-small alone is 4 questions at Hit@5 and 1 at
+  Hit@1, so it is a real but small-sample gain.
+- Hybrid search does not help e5-small: like bge-m3, it lowers Hit@1 (73% to 57%) because equal-weight
+  fusion promotes keyword matches, and it adds nothing in front of the reranker.
+- The reranker stays off by default until its answers are judged; it also adds a 2.3 GB download.
 
 ## Limitations and next steps
 
-- The 128-token embedding limit also affects 56% of the chunks from my own notes. The next
-  experiment is an embedding model with a longer input window, followed by a re-run of `sweep.py`.
-- At k=5, retrieval misses 7 of 30 questions, including exact-syntax questions such as string
-  slicing (Q23, Q24). Hybrid search (BM25 + embeddings) or a reranker are the next candidates.
+- `refusal_eval.py` counts an answer as a refusal when it contains a fixed phrase ("资料里没有",
+  "The sources do not"), so an answer that adds "the notes say no more" is counted as refusing; an
+  LLM judge, as in `eval.py`, would be more reliable. 10 of the 11 answerable questions come from
+  Q&A records that are themselves in the index, so they are on the easy side, and the unanswerable
+  ones are guesses.
+- e5-small still misses 4 of 30 reference passages at k=5. Q29 is answered wrongly in all four judged
+  settings, and Q30 by bge-m3. Their reference spans were checked against the captions and are right
+  (2035-2071 s: the guesses hop over epsilon; 2589-2601 s: k = log2 N), so these are retrieval
+  misses. The bge-reranker-v2-m3 reranker puts both passages in the top 5 (see Reranking); judging its
+  answers is the next step before it becomes the default.
 - The strict prompt can over-refuse: in a 3-question spot check on my own notes, it declined one
   question whose answer was in the notes.
 
@@ -116,6 +218,11 @@ $env:ANTHROPIC_API_KEY = "..."
 python ask.py --index public_index "What does a computer do?"
 python eval.py --judge                                   # answer accuracy, a few cents
 python sweep.py --judge                                  # results table (my run: $0.08)
+python sweep.py --group retrieval                        # BM25, hybrid, e5-small, bge-m3; free, but the
+                                                         # first run downloads about 5 GB of models
+python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # about $0.03
+python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
+python -m unittest -v test_notes_rag                     # 23 offline tests: no key, no model download
 
 # your own lectures (output of the lecture-notes pipeline)
 python load_notes.py --src ..\lecture-notes
