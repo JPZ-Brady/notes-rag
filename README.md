@@ -145,8 +145,9 @@ The defaults stay MiniLM and dense retrieval until the answers are judged with t
   of the chunks from my own notes, so `refusal_eval.py` needs a re-run there too.
 - The baseline misses 7 of 30 questions at k=5, including string slicing (Q23, Q24); bge-m3 misses
   3 and hybrid bge-m3 misses 2. Of the four settings whose misses were listed one by one, Q29 is
-  missed by all four and Q30 by three, so their reference spans should be checked by hand. A
-  weighted fusion or a reranker is the next retrieval experiment.
+  missed by all four and Q30 by three. Their reference spans were checked against the captions and
+  are right (2035-2071 s: the guesses hop over epsilon; 2589-2601 s: k = log2 N), so these are
+  retrieval misses. A weighted fusion or a reranker is the next retrieval experiment.
 - The strict prompt can over-refuse: in a 3-question spot check on my own notes, it declined one
   question whose answer was in the notes.
 
