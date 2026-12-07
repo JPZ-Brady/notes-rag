@@ -14,8 +14,8 @@ evaluated on public MIT OpenCourseWare lectures.
 embedding model (multilingual MiniLM) with multilingual-e5-small (512 tokens) raised Hit@1 from 53%
 to 73% and answer accuracy from 87% to 97% (LLM-judged), with the same chunks and prompt
 ([details](#retrieval-keywords-hybrid-search-and-longer-input-embedding-models)). e5-small is now
-the default. On my own lecture notes (measured with MiniLM), the strict prompt refused 0 of 10
-answerable questions and answered 1 of 10 unanswerable ones.
+the default. On 20 questions about my own lecture notes, the strict prompt refused none of the 11
+answerable ones and answered none of the 9 unanswerable ones, with either embedding model.
 
 ## Example output
 
@@ -108,9 +108,13 @@ Findings, and why the defaults remain 30-second windows with k=5:
   ranked low.
 - The same model (claude-haiku-5-5) writes and grades the answers, and the questions are
   unreviewed, so answer accuracy is an approximate signal only.
-- On my own lecture notes, the strict prompt refused 0 of 10 answerable questions and answered 1
-  of 10 unanswerable ones; a less strict prompt refused 2 of 10 answerable questions
-  (`refusal_eval.py`).
+- On my own lecture notes (`refusal_eval.py`, 20 questions), the strict prompt refused 0 of 11
+  answerable questions and answered 0 of 9 unanswerable ones, with MiniLM and with e5-small. The
+  set first had 10 and 10: one question listed as unanswerable (the late-submission penalty) turned
+  out to be stated in the notes, and every run answered it, so these numbers count it as answerable.
+  The less strict prompt was counted as refusing 2 answerable questions with MiniLM and none with
+  e5-small, but both MiniLM answers did answer from the notes and only added that the notes say no
+  more, so that difference is mostly wording.
 
 ### Retrieval: keywords, hybrid search and longer-input embedding models
 
@@ -163,8 +167,11 @@ e5-small.
 
 ## Limitations and next steps
 
-- The refusal numbers on my own notes were measured with MiniLM, whose 128-token limit cut off 56%
-  of those chunks; `refusal_eval.py` needs a re-run with e5-small.
+- `refusal_eval.py` counts an answer as a refusal when it contains a fixed phrase ("资料里没有",
+  "The sources do not"), so an answer that adds "the notes say no more" is counted as refusing; an
+  LLM judge, as in `eval.py`, would be more reliable. 10 of the 11 answerable questions come from
+  Q&A records that are themselves in the index, so they are on the easy side, and the unanswerable
+  ones are guesses.
 - e5-small still misses 4 of 30 reference passages at k=5. Q29 is answered wrongly in all four judged
   settings, and Q30 by bge-m3. Their reference spans were checked against the captions and are right
   (2035-2071 s: the guesses hop over epsilon; 2589-2601 s: k = log2 N), so these are retrieval
