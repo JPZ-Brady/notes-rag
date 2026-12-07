@@ -1,0 +1,7 @@
+# Lint settings. CI runs `ruff check .`; run it locally with `python -m pip install ruff` first.
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "B"]  # pycodestyle, pyflakes, bugbear
+ignore = ["E501"]              # long lines are mostly prompt text and messages, kept verbatim
