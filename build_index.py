@@ -27,7 +27,11 @@ import numpy as np
 
 from bm25 import BM25, rrf
 
-DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # reads at most 128 tokens
+# Reads 512 tokens and needs the "query: " / "passage: " prefixes in PREFIXES. It replaced
+# paraphrase-multilingual-MiniLM-L12-v2 (128 tokens) after the judged comparison in
+# results-retrieval-judged.md. An index keeps the model it was built with in meta.json and queries
+# go through that model, so an index built with the old default keeps working.
+DEFAULT_MODEL = "intfloat/multilingual-e5-small"
 INDEX_DIR = "index"
 NOTE_MAX_CHARS = 400
 MODES = ("dense", "bm25", "hybrid")

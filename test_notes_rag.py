@@ -208,6 +208,21 @@ class E5PrefixTests(IndexFixture):
         build_index.search("bisection", 1, self.index)
         self.assertEqual(self.model.seen[-1], "query: bisection")
 
+    def test_default_model_gets_its_prefixes(self):
+        self.assertEqual(build_index.prefixes(build_index.DEFAULT_MODEL), ("query: ", "passage: "))
+
+
+class ModelChangeTests(IndexFixture):
+    def test_queries_use_the_index_model_and_a_new_model_re_embeds(self):
+        # an index built with an old default keeps working: queries go through the model in meta.json
+        build_index.search("bisection", 1, self.index)
+        build_index.load_model.assert_called_with("fake/model")
+        encoded = len(self.model.seen)
+        with mock.patch("builtins.print"):
+            build_index.build(self.docs, 30, "other/model", rebuild=False, index_dir=self.index)
+        self.assertGreater(len(self.model.seen), encoded)  # another model, so the vectors are recomputed
+        self.assertEqual(build_index.read_meta(self.index)["model"], "other/model")
+
 
 class EvalTests(IndexFixture):
     item = {"id": 1, "question": "what does slicing s 3 to 6 return", "answer": "def",
