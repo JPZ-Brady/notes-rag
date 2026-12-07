@@ -1,7 +1,8 @@
 """Change one setting at a time on the public evaluation set and write a results table.
 
 Baseline: MiniLM embeddings (reads 128 tokens), dense retrieval, 30 s windows, k=5, neighbouring
-windows on. Two groups of settings:
+windows on. MiniLM was the default until the judged comparison; the baseline stays MiniLM so new
+runs remain comparable with results.md and results-retrieval.md. Two groups of settings:
   window      transcript window 60 / 90 s and k = 3 / 8 (writes results.md)
   retrieval   BM25, hybrid, and embedding models that read longer input (writes results-retrieval.md)
 
@@ -11,7 +12,9 @@ python sweep.py --group retrieval            retrieval group, free; the first ru
 python sweep.py --judge                      also answer + judge every question per setting (calls the
                                              API; 30 questions x 2 calls, about $0.01-0.02 per setting
                                              with Haiku 5.5, measured 2026-11)
-python sweep.py --group retrieval --judge --only "Baseline" "Hybrid (BM25 + MiniLM)"
+The judged comparison behind results-retrieval-judged.md ($0.05), as one command:
+python sweep.py --group retrieval --judge --out results-retrieval-judged.md
+    --only "Baseline" "multilingual-e5-small" "bge-m3" "Hybrid (BM25 + bge-m3)"
 """
 import argparse
 import os
@@ -19,12 +22,13 @@ import os
 import anthropic
 
 from ask import NO_KEY
-from build_index import DEFAULT_MODEL, build
+from build_index import build
 from eval import EVAL_FILE, answers, load_eval, retrieval
 
-E5 = "intfloat/multilingual-e5-small"  # reads 512 tokens, 118M parameters
+MINILM = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # reads 128 tokens, the old default
+E5 = "intfloat/multilingual-e5-small"  # reads 512 tokens, 118M parameters, build_index.DEFAULT_MODEL
 BGE = "BAAI/bge-m3"                    # reads 8192 tokens, 568M parameters
-BASE = {"window": 30, "k": 5, "model": DEFAULT_MODEL, "mode": "dense"}
+BASE = {"window": 30, "k": 5, "model": MINILM, "mode": "dense"}
 GROUPS = {
     "window": [("Baseline", {}), ("Window 60 s", {"window": 60}), ("Window 90 s", {"window": 90}),
                ("k=3", {"k": 3}), ("k=8", {"k": 8})],
@@ -46,7 +50,8 @@ def short_name(model):
 def index_for(window, model, docs):
     """Build (or reuse) one index folder per window size and embedding model.
     Returns (folder, share of chunks longer than the model reads)."""
-    folder = f"public_index_w{window}" if model == DEFAULT_MODEL else f"public_index_w{window}_{short_name(model)}"
+    # MiniLM keeps the folder names of the first runs, so existing indexes are reused
+    folder = f"public_index_w{window}" if model == MINILM else f"public_index_w{window}_{short_name(model)}"
     cut = build(docs, window, model, rebuild=False, index_dir=folder)
     return folder, cut
 
@@ -82,7 +87,7 @@ def main():
         if args.judge:
             print(f"\n{name}：回答并判分")
             log = f"sweep_answers_w{s['window']}_k{s['k']}" + (
-                "" if s["model"] == DEFAULT_MODEL and s["mode"] == "dense" else f"_{short_name(s['model'])}_{s['mode']}")
+                "" if s["model"] == MINILM and s["mode"] == "dense" else f"_{short_name(s['model'])}_{s['mode']}")
             try:
                 acc, cost, _ = answers(client, items, s["k"], True, folder, log=log + ".jsonl", mode=s["mode"])
             except anthropic.APIError as e:
