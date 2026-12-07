@@ -5,6 +5,7 @@ python ask.py --no-expand "..."                         only the retrieved chunk
 python ask.py --prompt default "..."                    the looser prompt (strict is the default)
 python ask.py --file questions.txt --out answers.md     ask every line of a file, write a Markdown table
 python ask.py --index public_index "..."                ask the public demo lectures instead
+python ask.py --mode hybrid "..."                       retrieve with keywords (BM25) and embeddings together
 
 The chunks sent to Claude are your own lecture content; they go to the Claude API only for this answer.
 """
@@ -14,7 +15,7 @@ import re
 
 import anthropic
 
-from build_index import load_index, search
+from build_index import MODES, load_index, search
 from load_notes import format_time
 
 MODEL = "claude-haiku-5-5"
@@ -24,6 +25,7 @@ KIND_ZH = {"note": "笔记", "keypoint": "要点", "qa": "问答", "transcript":
 TAG = re.compile(r"\[([A-Za-z0-9]+ \d{4}-\d{2}-\d{2} [^\[\]]+)\]")
 # fixed phrases the prompt asks for when the sources have no answer; refusal_eval.py counts these
 NO_ANSWER = ("资料里没有", "the sources do not", "the sources don't", "not in the sources")
+NO_KEY = "没找到 ANTHROPIC_API_KEY：先设置这个环境变量（PowerShell：$env:ANTHROPIC_API_KEY = \"...\"）"
 
 RULES = """You answer questions about the user's university lectures using only the sources given.
 - Use only facts stated in the sources. Do not guess.
@@ -120,9 +122,9 @@ def check_citations(answer, tags):
     return []
 
 
-def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index"):
+def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index", mode="dense"):
     """Retrieve k chunks, ask Claude, return a dict with answer, sources, warnings and cost."""
-    hits = search(question, k, index_dir)
+    hits = search(question, k, index_dir, mode)
     ctx = contexts(hits, expand, index_dir)
     system, user = build_prompt(question, ctx, prompt)
     resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS, system=system,
@@ -192,14 +194,16 @@ def main():
     ap.add_argument("--no-expand", action="store_true", help="do not add the neighbouring 30 s windows")
     ap.add_argument("--prompt", choices=sorted(PROMPTS), default="strict")
     ap.add_argument("--index", default="index", help="index folder from build_index.py")
+    ap.add_argument("--mode", choices=MODES, default="dense",
+                    help="retrieval: dense = embeddings, bm25 = keywords, hybrid = both (default %(default)s)")
     ap.add_argument("--file", help="text file with one question per line")
     ap.add_argument("--out", default="answers.md", help="where --file writes its table")
     args = ap.parse_args()
     if not args.question and not args.file:
         ap.error("给一个问题，或者用 --file 给问题文件")
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise SystemExit("没找到 ANTHROPIC_API_KEY：先 conda activate zth")
-    kw = dict(k=args.k, expand=not args.no_expand, prompt=args.prompt, index_dir=args.index)
+        raise SystemExit(NO_KEY)
+    kw = dict(k=args.k, expand=not args.no_expand, prompt=args.prompt, index_dir=args.index, mode=args.mode)
     client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
     try:
         if args.file:
