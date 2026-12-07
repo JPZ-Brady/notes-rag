@@ -11,6 +11,8 @@ Usage:
     python build_index.py --window 90 --rebuild
     python build_index.py --docs public_docs.jsonl --index public_index
     python build_index.py --model BAAI/bge-m3 --index index_bge-m3   # an embedding model that reads 8192 tokens
+
+search() can also re-score its first-stage results with a cross-encoder reranker (rerank=model name).
 """
 import argparse
 import datetime
@@ -39,6 +41,8 @@ MODES = ("dense", "bm25", "hybrid")
 # model name -> (query prefix, passage prefix). Models not listed get no prefix.
 PREFIXES = {f"intfloat/multilingual-e5-{size}": ("query: ", "passage: ") for size in ("small", "base", "large")}
 _models = {}  # holds at most one model, see load_model
+RERANK_POOL = 20  # first-stage candidates a reranker re-scores
+_rerankers = {}  # holds at most one reranker, see load_reranker
 
 
 def load_model(name):
@@ -63,6 +67,16 @@ def load_model(name):
         print(f"模型：{name}，每块最多看 {model.max_seq_length} 个 token，多出来的截掉")
         _models[name] = model
     return _models[name]
+
+
+def load_reranker(name):
+    """Load a cross-encoder reranker, keeping only one in memory (next to the one embedding model)."""
+    if name not in _rerankers:
+        _rerankers.clear()
+        from sentence_transformers import CrossEncoder
+        print(f"重排序模型：{name}")
+        _rerankers[name] = CrossEncoder(name)
+    return _rerankers[name]
 
 
 def prefixes(model_name):
@@ -228,11 +242,24 @@ def dense_scores(question, index_dir=INDEX_DIR):
     return vecs @ q  # vectors are normalised, so the dot product is the cosine similarity
 
 
-def search(question, k=5, index_dir=INDEX_DIR, mode="dense"):
+def search(question, k=5, index_dir=INDEX_DIR, mode="dense", rerank=None, pool=RERANK_POOL):
     """Return the k best chunks for the question as (score, chunk), best first.
 
     dense: embedding similarity. bm25: keyword score. hybrid: both rankings merged with reciprocal
-    rank fusion; the score is then the fused RRF score (about 0.01-0.03), not a similarity."""
+    rank fusion; the score is then the fused RRF score (about 0.01-0.03), not a similarity.
+    rerank: name of a cross-encoder model. The first stage then returns max(k, pool) chunks, and the
+    cross-encoder, which reads the question and each chunk together, re-scores them; the score is then
+    the cross-encoder's."""
+    first = first_stage(question, max(k, pool) if rerank else k, index_dir, mode)
+    if not rerank:
+        return first
+    scores = load_reranker(rerank).predict([(question, c["text"]) for _, c in first])
+    order = sorted(range(len(first)), key=lambda i: -float(scores[i]))  # ties keep the first-stage order
+    return [(float(scores[i]), first[i][1]) for i in order[:k]]
+
+
+def first_stage(question, k, index_dir=INDEX_DIR, mode="dense"):
+    """The k best chunks by embeddings, keywords or both (see search)."""
     chunks = load_index(index_dir)[2]
     if mode == "dense":
         scores = dense_scores(question, index_dir)

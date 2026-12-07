@@ -5,6 +5,7 @@ Usage:
     python search.py "your question" -k 10
     python search.py "your question" --index public_index
     python search.py "your question" --mode hybrid     # keywords (BM25) and embeddings together
+    python search.py "your question" --rerank BAAI/bge-reranker-v2-m3   # re-score the first 20
 """
 import argparse
 
@@ -31,9 +32,11 @@ def main():
     ap.add_argument("--index", default="index", help="index folder from build_index.py")
     ap.add_argument("--mode", choices=MODES, default="dense",
                     help="dense = embeddings, bm25 = keywords, hybrid = both merged (default %(default)s)")
+    ap.add_argument("--rerank", metavar="MODEL", help="cross-encoder that re-scores the first 20 results, "
+                    "e.g. BAAI/bge-reranker-v2-m3 (off by default)")
     args = ap.parse_args()
     print(f"问题：{args.question}")
-    for score, c in search(args.question, args.k, args.index, args.mode):
+    for score, c in search(args.question, args.k, args.index, args.mode, args.rerank):
         text = c["text"].replace("\n", " / ")
         print(f"  {score:.3f}  {label(c)}  [{c['kind']}]  {text[:60]}")
 
