@@ -3,11 +3,14 @@
 Transcript lines are merged into fixed time windows (default 30 s) inside one
 lecture; long note sections are split at sentence ends; key points and Q&A stay
 one chunk each. Writes index/ (chunks.json + embeddings.npy + meta.json).
+search() ranks the chunks by embedding similarity (dense), by keywords (bm25, see
+bm25.py) or by both merged (hybrid).
 
 Usage:
     python build_index.py                     # 30 s windows, reuse the index if nothing changed
     python build_index.py --window 90 --rebuild
     python build_index.py --docs public_docs.jsonl --index public_index
+    python build_index.py --model BAAI/bge-m3 --index index_bge-m3   # an embedding model that reads 8192 tokens
 """
 import argparse
 import datetime
@@ -21,9 +24,15 @@ from collections import defaultdict
 
 import numpy as np
 
-DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+from bm25 import BM25, rrf
+
+DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # reads at most 128 tokens
 INDEX_DIR = "index"
 NOTE_MAX_CHARS = 400
+MODES = ("dense", "bm25", "hybrid")
+# Models trained with a fixed prefix on queries and on passages retrieve worse without it:
+# model name -> (query prefix, passage prefix). Models not listed get no prefix.
+PREFIXES = {f"intfloat/multilingual-e5-{size}": ("query: ", "passage: ") for size in ("small", "base", "large")}
 _models = {}
 
 
@@ -35,6 +44,11 @@ def load_model(name):
         print(f"模型：{name}，每块最多看 {model.max_seq_length} 个 token，多出来的截掉")
         _models[name] = model
     return _models[name]
+
+
+def prefixes(model_name):
+    """(query prefix, passage prefix) the model expects; ("", "") for most models."""
+    return PREFIXES.get(model_name, ("", ""))
 
 
 def read_docs(path):
@@ -121,19 +135,25 @@ def rjust_w(s, width):
     return " " * max(width - w, 0) + s
 
 
-def report(chunks, model):
+def report(chunks, model, passage_prefix=""):
+    """Print per chunk kind: count, average tokens, and how many are longer than the model reads
+    (only their start is embedded). Returns the share of all chunks that are cut off that way."""
+    total_over = 0
     print("\n类型" + " " * 8 + rjust_w("块数", 6) + rjust_w("平均token", 10)
           + rjust_w(f"超过{model.max_seq_length}", 8) + rjust_w("占比", 8))
     for kind in ("note", "keypoint", "qa", "transcript"):
-        texts = [c["text"] for c in chunks if c["kind"] == kind]
+        texts = [passage_prefix + c["text"] for c in chunks if c["kind"] == kind]
         if not texts:
             continue
         lengths = [len(model.tokenizer(t)["input_ids"]) for t in texts]
         over = sum(n > model.max_seq_length for n in lengths)
+        total_over += over
         print(f"{kind:<12}{len(texts):>6}{sum(lengths) // len(lengths):>10}{over:>8}{over / len(texts):>8.0%}")
+    return total_over / len(chunks) if chunks else 0.0
 
 
 def build(docs_path, window, model_name, rebuild, index_dir=INDEX_DIR):
+    """Chunk, embed and save one index folder. Returns the share of chunks the model cuts off."""
     docs = read_docs(docs_path)
     chunks = make_chunks(docs, window)
     digest = fingerprint(chunks)
@@ -142,18 +162,21 @@ def build(docs_path, window, model_name, rebuild, index_dir=INDEX_DIR):
         json.dump(chunks, f, ensure_ascii=False, indent=0)
     meta = read_meta(index_dir)
     model = load_model(model_name)
-    report(chunks, model)
+    passage_prefix = prefixes(model_name)[1]
+    cut = report(chunks, model, passage_prefix)
     if (not rebuild and meta and meta["model"] == model_name and meta["window"] == window
             and meta["chunks_sha256"] == digest):
         print(f"\n索引已经是最新的（{meta['chunks']} 块，窗口 {window} 秒），这次没有重算。要强制重算加 --rebuild")
-        return
-    vecs = model.encode([c["text"] for c in chunks], normalize_embeddings=True, show_progress_bar=True)
+        return cut
+    vecs = model.encode([passage_prefix + c["text"] for c in chunks], normalize_embeddings=True,
+                        show_progress_bar=True)
     np.save(os.path.join(index_dir, "embeddings.npy"), vecs.astype(np.float32))
     meta = {"model": model_name, "window": window, "chunks": len(chunks), "dim": int(vecs.shape[1]),
             "chunks_sha256": digest, "built": datetime.datetime.now().isoformat(timespec="seconds")}
     with open(os.path.join(index_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
     print(f"\n索引建好了：{len(chunks)} 块，转写稿每 {window} 秒一块，存在 {index_dir}/")
+    return cut
 
 
 @functools.lru_cache(maxsize=None)
@@ -172,12 +195,40 @@ def load_index(index_dir=INDEX_DIR):
     return meta, np.load(os.path.join(index_dir, "embeddings.npy")), chunks
 
 
-def search(question, k=5, index_dir=INDEX_DIR):
-    """Return the k chunks most similar to the question as (score, chunk), best first."""
-    meta, vecs, chunks = load_index(index_dir)
-    q = load_model(meta["model"]).encode([question], normalize_embeddings=True)[0]
-    scores = vecs @ q  # vectors are normalised, so the dot product is the cosine similarity
-    best = np.argsort(-scores)[:k]
+@functools.lru_cache(maxsize=None)
+def load_bm25(index_dir=INDEX_DIR):
+    """BM25 over the chunks of one index folder, built once per run (it takes well under a second)."""
+    return BM25([c["text"] for c in load_index(index_dir)[2]])
+
+
+def dense_scores(question, index_dir=INDEX_DIR):
+    """Cosine similarity between the question and every chunk, in chunk order."""
+    meta, vecs, _ = load_index(index_dir)
+    query = prefixes(meta["model"])[0] + question
+    q = load_model(meta["model"]).encode([query], normalize_embeddings=True)[0]
+    return vecs @ q  # vectors are normalised, so the dot product is the cosine similarity
+
+
+def search(question, k=5, index_dir=INDEX_DIR, mode="dense"):
+    """Return the k best chunks for the question as (score, chunk), best first.
+
+    dense: embedding similarity. bm25: keyword score. hybrid: both rankings merged with reciprocal
+    rank fusion; the score is then the fused RRF score (about 0.01-0.03), not a similarity."""
+    chunks = load_index(index_dir)[2]
+    if mode == "dense":
+        scores = dense_scores(question, index_dir)
+    elif mode == "bm25":
+        scores = load_bm25(index_dir).scores(question)
+    elif mode == "hybrid":
+        dense = np.argsort(-dense_scores(question, index_dir), kind="stable")
+        keyword = load_bm25(index_dir).scores(question)
+        # chunks that share no word with the question are left out of the keyword ranking
+        keyword_rank = [i for i in np.argsort(-keyword, kind="stable") if keyword[i] > 0]
+        fused = rrf([dense, keyword_rank])
+        return [(score, chunks[i]) for i, score in list(fused.items())[:k]]
+    else:
+        raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+    best = np.argsort(-scores, kind="stable")[:k]
     return [(float(scores[i]), chunks[i]) for i in best]
 
 

@@ -4,10 +4,11 @@ Usage:
     python search.py "your question"
     python search.py "your question" -k 10
     python search.py "your question" --index public_index
+    python search.py "your question" --mode hybrid     # keywords (BM25) and embeddings together
 """
 import argparse
 
-from build_index import search
+from build_index import MODES, search
 from load_notes import format_time
 
 
@@ -28,9 +29,11 @@ def main():
     ap.add_argument("question")
     ap.add_argument("-k", type=int, default=5, help="how many chunks to print")
     ap.add_argument("--index", default="index", help="index folder from build_index.py")
+    ap.add_argument("--mode", choices=MODES, default="dense",
+                    help="dense = embeddings, bm25 = keywords, hybrid = both merged (default %(default)s)")
     args = ap.parse_args()
     print(f"问题：{args.question}")
-    for score, c in search(args.question, args.k, args.index):
+    for score, c in search(args.question, args.k, args.index, args.mode):
         text = c["text"].replace("\n", " / ")
         print(f"  {score:.3f}  {label(c)}  [{c['kind']}]  {text[:60]}")
 

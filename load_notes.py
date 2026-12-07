@@ -186,9 +186,9 @@ def main():
         print(pad(code, 16) + pad(date, 12) + f"{n['note']:>8}{n['keypoint']:>6}{n['qa']:>6}"
               f"{n['transcript']:>6}{chars:>8}")
         if not files["notes"]:
-            print(f"   ↳ 这节课只有转写稿，没有笔记 JSON")
+            print("   ↳ 这节课只有转写稿，没有笔记 JSON")
         if not files["srts"]:
-            print(f"   ↳ 这节课只有笔记，没有转写稿")
+            print("   ↳ 这节课只有笔记，没有转写稿")
         records += recs
 
     with open(out_path, "w", encoding="utf-8") as fh:

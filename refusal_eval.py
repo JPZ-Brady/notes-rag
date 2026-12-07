@@ -17,7 +17,7 @@ import random
 
 import anthropic
 
-from ask import PROMPTS, ask, cell
+from ask import NO_KEY, PROMPTS, ask, cell
 
 QUESTIONS = "questions20.txt"
 GUESSED_NO = [
@@ -84,7 +84,7 @@ def main():
     ap.add_argument("--out", default="refusal.md")
     args = ap.parse_args()
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise SystemExit("没找到 ANTHROPIC_API_KEY：先 conda activate zth")
+        raise SystemExit(NO_KEY)
     if not os.path.exists(args.questions):
         if not os.path.exists(args.docs):
             raise SystemExit(f"找不到 {args.questions}，也找不到 {args.docs}，先运行 python load_notes.py")
