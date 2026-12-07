@@ -6,6 +6,7 @@ python ask.py --prompt default "..."                    the looser prompt (stric
 python ask.py --file questions.txt --out answers.md     ask every line of a file, write a Markdown table
 python ask.py --index public_index "..."                ask the public demo lectures instead
 python ask.py --mode hybrid "..."                       retrieve with keywords (BM25) and embeddings together
+python ask.py --rerank BAAI/bge-reranker-v2-m3 "..."    re-score the first 20 chunks with a cross-encoder
 
 The chunks sent to Claude are your own lecture content; they go to the Claude API only for this answer.
 """
@@ -122,9 +123,9 @@ def check_citations(answer, tags):
     return []
 
 
-def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index", mode="dense"):
+def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index", mode="dense", rerank=None):
     """Retrieve k chunks, ask Claude, return a dict with answer, sources, warnings and cost."""
-    hits = search(question, k, index_dir, mode)
+    hits = search(question, k, index_dir, mode, rerank)
     ctx = contexts(hits, expand, index_dir)
     system, user = build_prompt(question, ctx, prompt)
     resp = client.messages.create(model=MODEL, max_tokens=MAX_TOKENS, system=system,
@@ -196,6 +197,8 @@ def main():
     ap.add_argument("--index", default="index", help="index folder from build_index.py")
     ap.add_argument("--mode", choices=MODES, default="dense",
                     help="retrieval: dense = embeddings, bm25 = keywords, hybrid = both (default %(default)s)")
+    ap.add_argument("--rerank", metavar="MODEL", help="cross-encoder that re-scores the first 20 results, "
+                    "e.g. BAAI/bge-reranker-v2-m3 (off by default)")
     ap.add_argument("--file", help="text file with one question per line")
     ap.add_argument("--out", default="answers.md", help="where --file writes its table")
     args = ap.parse_args()
@@ -203,7 +206,8 @@ def main():
         ap.error("给一个问题，或者用 --file 给问题文件")
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise SystemExit(NO_KEY)
-    kw = dict(k=args.k, expand=not args.no_expand, prompt=args.prompt, index_dir=args.index, mode=args.mode)
+    kw = dict(k=args.k, expand=not args.no_expand, prompt=args.prompt, index_dir=args.index, mode=args.mode,
+              rerank=args.rerank)
     client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
     try:
         if args.file:
@@ -211,7 +215,7 @@ def main():
         else:
             show(ask(client, args.question, **kw))
     except anthropic.APIError as e:
-        raise SystemExit(f"调用 Claude 失败：{type(e).__name__}: {e}")
+        raise SystemExit(f"调用 Claude 失败：{type(e).__name__}: {e}") from e
 
 
 if __name__ == "__main__":

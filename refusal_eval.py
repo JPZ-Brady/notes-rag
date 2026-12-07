@@ -97,7 +97,7 @@ def main():
         for p in prompts:
             runs[p] = run(client, rows, p, args.index)
     except anthropic.APIError as e:
-        raise SystemExit(f"调用 Claude 失败：{type(e).__name__}: {e}")
+        raise SystemExit(f"调用 Claude 失败：{type(e).__name__}: {e}") from e
 
     head = "| 问题 | 有/无 | " + " | ".join(f"{p} 拒答? | {p} 回答前 100 字" for p in prompts) + " | 判得对不对 |"
     lines = [head, "|" + "---|" * (3 + 2 * len(prompts))]

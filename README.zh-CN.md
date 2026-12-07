@@ -135,7 +135,7 @@ python sweep.py --group retrieval                        # BM25、混合检索�
                                                          # 会下载约 5 GB 模型
 python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # 约 $0.03
 python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
-python -m unittest -v test_notes_rag                     # 22 个离线测试：不需要 Key，也不下载模型
+python -m unittest -v test_notes_rag                     # 23 个离线测试：不需要 Key，也不下载模型
 
 # 你自己的课（lecture-notes 流水线的输出）
 python load_notes.py --src ..\lecture-notes

@@ -212,6 +212,32 @@ class E5PrefixTests(IndexFixture):
         self.assertEqual(build_index.prefixes(build_index.DEFAULT_MODEL), ("query: ", "passage: "))
 
 
+class FakeReranker:
+    """Scores a chunk 1 if it mentions "reverses", else 0, so the reranker's choice is known in advance."""
+
+    def __init__(self):
+        self.pairs = []
+
+    def predict(self, pairs):
+        self.pairs = list(pairs)
+        return np.array([float("reverses" in passage) for _, passage in pairs])
+
+
+class RerankTests(IndexFixture):
+    def test_reranker_reorders_the_first_stage_and_returns_k(self):
+        fake = FakeReranker()
+        with mock.patch.object(build_index, "load_reranker", return_value=fake) as load:
+            plain = build_index.search("bisection search", 1, self.index)
+            hits = build_index.search("bisection search", 1, self.index, rerank="fake/reranker")
+            load.assert_called_once_with("fake/reranker")
+            self.assertNotIn("reverses", plain[0][1]["text"])
+            self.assertEqual([(s, "reverses" in c["text"]) for s, c in hits], [(1.0, True)])
+            self.assertEqual(len(fake.pairs), 4)  # all 4 chunks: fewer than the pool of 20
+            self.assertTrue(all(q == "bisection search" for q, _ in fake.pairs))
+            build_index.search("bisection search", 1, self.index, "hybrid", "fake/reranker", pool=2)
+            self.assertEqual(len(fake.pairs), 2)  # only the first-stage top 2 are re-scored
+
+
 class ModelChangeTests(IndexFixture):
     def test_queries_use_the_index_model_and_a_new_model_re_embeds(self):
         # an index built with an old default keeps working: queries go through the model in meta.json

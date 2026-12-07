@@ -198,7 +198,7 @@ python sweep.py --group retrieval                        # BM25, hybrid, e5-smal
                                                          # first run downloads about 5 GB of models
 python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # about $0.03
 python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
-python -m unittest -v test_notes_rag                     # 22 offline tests: no key, no model download
+python -m unittest -v test_notes_rag                     # 23 offline tests: no key, no model download
 
 # your own lectures (output of the lecture-notes pipeline)
 python load_notes.py --src ..\lecture-notes
