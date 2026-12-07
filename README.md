@@ -165,6 +165,29 @@ answer accuracy, has the highest Hit@1 and MRR at 30-second windows, needs no fu
 so an index built with MiniLM keeps working; running `build_index.py` again re-embeds it with
 e5-small.
 
+### Reranking
+
+A cross-encoder reads the question and one chunk together, so it can judge relevance more closely
+than comparing two separately computed vectors, at the cost of one model call per candidate. With
+`--rerank MODEL`, the first stage returns its top 20 and the cross-encoder re-orders them. Run on
+2026-12-07 with `python sweep.py --group rerank` (retrieval only, no API calls, on a 4 GB laptop GPU;
+full output in [`results-rerank.md`](results-rerank.md)), e5-small, 30-second windows, k=5:
+
+| Change | Reranker | Hit@1 | Hit@3 | Hit@5 | MRR |
+|---|---|---|---|---|---|
+| e5-small (default) | – | 73% | 87% | 87% | 0.79 |
+| Hybrid (BM25 + e5-small) | – | 57% | 87% | 90% | 0.71 |
+| e5-small + reranker | mmarco-mMiniLMv2 (118M parameters, 0.47 GB) | 73% | 90% | 97% | 0.82 |
+| e5-small + reranker | bge-reranker-v2-m3 (568M parameters, 2.3 GB) | **77%** | **93%** | **100%** | **0.86** |
+| Hybrid + reranker | bge-reranker-v2-m3 | 77% | 93% | 97% | 0.86 |
+
+- With bge-reranker-v2-m3, every reference passage is in the top 5, including Q29 and Q30, which earlier
+  settings missed. The gap to e5-small alone is 4 questions at Hit@5 and 1 at
+  Hit@1, so it is a real but small-sample gain.
+- Hybrid search does not help e5-small: like bge-m3, it lowers Hit@1 (73% to 57%) because equal-weight
+  fusion promotes keyword matches, and it adds nothing in front of the reranker.
+- The reranker stays off by default until its answers are judged; it also adds a 2.3 GB download.
+
 ## Limitations and next steps
 
 - `refusal_eval.py` counts an answer as a refusal when it contains a fixed phrase ("资料里没有",
@@ -175,7 +198,8 @@ e5-small.
 - e5-small still misses 4 of 30 reference passages at k=5. Q29 is answered wrongly in all four judged
   settings, and Q30 by bge-m3. Their reference spans were checked against the captions and are right
   (2035-2071 s: the guesses hop over epsilon; 2589-2601 s: k = log2 N), so these are retrieval
-  misses. Query rewriting, a weighted fusion or a reranker is the next retrieval experiment.
+  misses. The bge-reranker-v2-m3 reranker puts both passages in the top 5 (see Reranking); judging its
+  answers is the next step before it becomes the default.
 - The strict prompt can over-refuse: in a 3-question spot check on my own notes, it declined one
   question whose answer was in the notes.
 
