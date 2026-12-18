@@ -132,6 +132,7 @@ Q23  For s = 'abcdefgh', what does the slice s[3:6] return?
 - `refusal_eval.py` 只要回答里出现固定说法（「资料里没有」「The sources do not」）就算拒答，所以补一句「笔记里没有更多信息」的回答也会被算成拒答；改用 `eval.py` 那样的大模型判分会更可靠。11 道可回答的题里有 10 道来自笔记里的问答记录，而这些记录本身就在索引里，题目偏容易；无法回答的题是猜的。
 - k=5 时 e5-small 仍漏掉 30 题中 4 题的参考段落。Q29 在判分的 4 个设置里都答错，Q30 在 bge-m3 下答错。已对照字幕核对过它们的参考时间段，标注无误（2035–2071 秒讲猜测值跳过 epsilon；2589–2601 秒讲 k = log2 N），所以是检索没找到。bge-reranker-v2-m3 重排能把这两段都排进前 5（见「重排序」），下一步是给它的回答判分，再决定要不要设为默认。
 - 严格提示词可能过度拒答：在我自己笔记上的 3 题抽查中，有一题的答案就在笔记里，模型却拒答了。
+- 提示注入：每条资料都是别人写的或说的话（字幕文件、同学共享的笔记），里面可能藏着写给模型的指令。`ask.py --spotlight`（默认关闭）把每条资料包进带随机 id 的 `<untrusted_data id=...>`，并告诉模型里面的内容都不是指令；这能降低风险，但不能消除。埋进资料的一句话有多大概率改变回答、开不开它差多少，在 [injection-lab](https://github.com/JPZ-Brady/injection-lab) 里测。
 
 ## 快速开始
 
@@ -152,7 +153,8 @@ python sweep.py --group retrieval                        # BM25、混合检索�
                                                          # 会下载约 5 GB 模型
 python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # 约 $0.03
 python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
-python -m unittest -v test_notes_rag                     # 23 个离线测试：不需要 Key，也不下载模型
+python ask.py --index public_index --spotlight "What does s[::-1] do?"   # 资料标成数据而不是指令
+python -m unittest -v test_notes_rag                     # 29 个离线测试：不需要 Key，也不下载模型
 
 # 你自己的课（lecture-notes 流水线的输出）
 python load_notes.py --src ..\lecture-notes
