@@ -210,6 +210,12 @@ full output in [`results-rerank.md`](results-rerank.md)), e5-small, 30-second wi
   answers is the next step before it becomes the default.
 - The strict prompt can over-refuse: in a 3-question spot check on my own notes, it declined one
   question whose answer was in the notes.
+- Prompt injection: every source is text someone else wrote or said (a caption file, a shared note),
+  so it can carry instructions aimed at the model. `ask.py --spotlight` (off by default) wraps each
+  source in `<untrusted_data id=...>` with a random id and tells the model that nothing inside is an
+  instruction; that lowers the risk but does not remove it. How often a planted sentence changes the
+  answer, with and without it, is measured in
+  [injection-lab](https://github.com/JPZ-Brady/injection-lab).
 
 ## Quick start
 
@@ -230,7 +236,8 @@ python sweep.py --group retrieval                        # BM25, hybrid, e5-smal
                                                          # first run downloads about 5 GB of models
 python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # about $0.03
 python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
-python -m unittest -v test_notes_rag                     # 23 offline tests: no key, no model download
+python ask.py --index public_index --spotlight "What does s[::-1] do?"   # sources marked as data, not instructions
+python -m unittest -v test_notes_rag                     # 29 offline tests: no key, no model download
 
 # your own lectures (output of the lecture-notes pipeline)
 python load_notes.py --src ..\lecture-notes
