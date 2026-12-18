@@ -6,11 +6,11 @@
 
 面向课堂录音的问答系统，回答带时间点出处：回答里的每一句话都注明依据的课程、日期和录音时间点，可以回到原始材料逐句核对。检索增强生成（RAG）直接建在 [lecture-notes](https://github.com/JPZ-Brady/lecture-notes) 流水线之上，没有使用 RAG 框架，并在 MIT OpenCourseWare 公开课上做了评测。
 
-**主要结果：**在 30 道题的公开评测上，把原来只能读 128 个 token 的嵌入模型（多语言 MiniLM）换成 multilingual-e5-small（512 个 token）后，在同一批块、同一个提示词下，Hit@1 从 53% 升到 73%，回答正确率从 87% 升到 97%（由大模型判分，详见[下文](#检索关键词混合检索与更长输入的嵌入模型)）。e5-small 现在是默认模型。在我自己课堂笔记的 20 道题上，无论用哪个嵌入模型，严格提示词对 11 道可回答的题都没有拒答，对 9 道无法回答的题也都没有硬答。
+**主要结果：**在 30 道题的公开评测上，把原来只能读 128 个 token 的嵌入模型（多语言 MiniLM）换成 multilingual-e5-small（512 个 token）后，在同一批块、同一个提示词下，Hit@1 从 53% 升到 73%，回答正确率从 87% 升到 97%（由大模型判分，详见[下文](#检索关键词混合检索与更长输入的嵌入模型)）。e5-small 现在是默认模型；它是在这同一批 30 道题上选出来的，所以这些数字可能略偏乐观。在我自己课堂笔记的 20 道题这个小样本上，无论用哪个嵌入模型，严格提示词对 11 道可回答的题都没有拒答，对 9 道无法回答的题也都没有硬答（[局限](#局限与后续工作)）。
 
 ## 输出示例
 
-以下回答按评测日志原文照录。Q15 和 Q23 的第一个回答来自第一次运行，用的是原来的 MiniLM；Q23 的第二个回答来自用 multilingual-e5-small 的判分运行（日志 `sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl`）：
+以下回答按评测日志原文照录。Q15 和 Q23 的第一个回答来自第一次运行，用的是原来的 MiniLM；Q23 的第二个回答来自用 multilingual-e5-small 的判分运行（日志 [`logs/2026-12-07-judged/sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl`](logs/2026-12-07-judged/sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl)）：
 
 ```
 Q15  What is the difference between a single equals sign and a double equals sign?
@@ -87,7 +87,7 @@ Q23  For s = 'abcdefgh', what does the slice s[3:6] return?
 
 ### 检索：关键词、混合检索与更长输入的嵌入模型
 
-2026-12-07 运行，同样 30 道题，k=5。命中率来自 `python sweep.py --group retrieval`（不调用 API，完整输出见 [`results-retrieval.md`](results-retrieval.md)）。之后用 `--judge` 重跑了其中 4 个设置，对每道题作答并判分（共 $0.053，输出见 [`results-retrieval-judged.md`](results-retrieval-judged.md)），重跑的命中率与第一次完全一致。「被截断的块」指超过嵌入模型读取长度的块所占比例，这些块只有开头被编码。在同一份代码上重跑上面的窗口/k 实验，命中率也与原表完全一致。
+2026-12-07 运行，同样 30 道题，k=5。命中率来自 `python sweep.py --group retrieval`（不调用 API，完整输出见 [`results-retrieval.md`](results-retrieval.md)）。之后用 `--judge` 重跑了其中 4 个设置，对每道题作答并判分（共 $0.053，输出见 [`results-retrieval-judged.md`](results-retrieval-judged.md)，每道题的回答和判分见 [`logs/2026-12-07-judged/`](logs/2026-12-07-judged/)），重跑的命中率与第一次完全一致。「被截断的块」指超过嵌入模型读取长度的块所占比例，这些块只有开头被编码。在同一份代码上重跑上面的窗口/k 实验，命中率也与原表完全一致。
 
 | 改动 | 嵌入模型（最多读取） | 检索方式 | 被截断的块 | 窗口（秒） | Hit@1 | Hit@3 | Hit@5 | MRR | 回答正确率 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -107,6 +107,7 @@ Q23  For s = 'abcdefgh', what does the slice s[3:6] return?
 - **混合检索能补弱模型，补不了强模型。**配 MiniLM 时 MRR 从 0.63 升到 0.71，并找回了基线漏掉的切片题 Q23；配 bge-m3 时 Hit@5 从 90% 升到 93%，但 Hit@1 从 67% 降到 60%：等权融合会让关键词排名第一、却常常不对的块压过向量检索里正确的第一名。
 - **60 秒那一行不算公平的胜出。**和第一张表一样，窗口越长越容易与参考时间段重叠。现在 bge-m3 能完整读入 60 秒的窗口，窗口大小应该改用回答正确率来定。
 - **样本量。**一道题等于 3.3 个百分点。e5-small 与 bge-m3 在 Hit@1 上只差 2 题，回答正确率只差 1 题，属于噪声；与基线的差距（Hit@1 差 6 题，回答正确率差 3 题）是这里最明确的结论。
+- **选模型和报成绩用的是同一批题。**默认模型是在这 30 道题上比较这 7 种设置后选出来的，所以 73% 和 97% 是「7 选 1」的成绩，可能略偏乐观。选定之后再写一组新题做留出集，才能得到无偏的数字。
 
 **默认设置现在是 multilingual-e5-small + 向量检索。**它的回答正确率与 bge-m3 混合检索并列最高，在 30 秒窗口下 Hit@1 和 MRR 最高，不需要融合步骤，模型只有 0.47 GB（bge-m3 约 2.3 GB）。索引会在 `meta.json` 里记下建索引时用的模型，所以用 MiniLM 建好的旧索引照常可用；再运行一次 `build_index.py` 就会用 e5-small 重新编码。
 

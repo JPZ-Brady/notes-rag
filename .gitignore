@@ -10,5 +10,5 @@ public_data/
 public_docs.jsonl
 public_index*/
 eval_answers.jsonl
-sweep_answers*.jsonl
+/sweep_answers*.jsonl
 .env

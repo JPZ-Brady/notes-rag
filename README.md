@@ -14,14 +14,17 @@ evaluated on public MIT OpenCourseWare lectures.
 embedding model (multilingual MiniLM) with multilingual-e5-small (512 tokens) raised Hit@1 from 53%
 to 73% and answer accuracy from 87% to 97% (LLM-judged), with the same chunks and prompt
 ([details](#retrieval-keywords-hybrid-search-and-longer-input-embedding-models)). e5-small is now
-the default. On 20 questions about my own lecture notes, the strict prompt refused none of the 11
-answerable ones and answered none of the 9 unanswerable ones, with either embedding model.
+the default; it was chosen on these same 30 questions, so these figures are likely a little
+optimistic. On a small set of 20 questions about my own lecture notes, the strict prompt refused
+none of the 11 answerable ones and answered none of the 9 unanswerable ones, with either embedding
+model ([caveats](#limitations-and-next-steps)).
 
 ## Example output
 
 Answers from the evaluation runs, reproduced verbatim from the logs. Q15 and the first Q23 answer
 come from the first run, with the original MiniLM model; the second Q23 answer comes from the judged
-run with multilingual-e5-small (log `sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl`):
+run with multilingual-e5-small (log
+[`logs/2026-12-07-judged/sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl`](logs/2026-12-07-judged/sweep_answers_w30_k5_multilingual-e5-small_dense.jsonl)):
 
 ```
 Q15  What is the difference between a single equals sign and a double equals sign?
@@ -121,7 +124,8 @@ Findings, and why the defaults remain 30-second windows with k=5:
 Run on 2026-12-07, same 30 questions, k=5. Hit rates come from `python sweep.py --group retrieval`
 (no API calls, full output in [`results-retrieval.md`](results-retrieval.md)). Four settings were
 then re-run with `--judge`, which answers and grades every question ($0.053 in total, output in
-[`results-retrieval-judged.md`](results-retrieval-judged.md)); the re-run reproduced every hit rate.
+[`results-retrieval-judged.md`](results-retrieval-judged.md), every answer and grade in
+[`logs/2026-12-07-judged/`](logs/2026-12-07-judged/)); the re-run reproduced every hit rate.
 "Chunks cut off" is the share of chunks longer than the embedding model reads; only their start is
 embedded. Re-running the window/k sweep above on the same code also reproduced its hit rates exactly.
 
@@ -158,6 +162,10 @@ What this shows:
 - **Sample size.** One question is 3.3 points. e5-small and bge-m3 are 2 questions apart at Hit@1
   and 1 apart in answer accuracy, which is noise; the gap to the baseline (6 questions at Hit@1, 3 in
   answer accuracy) is the clearest result here.
+- **Chosen and scored on the same questions.** The default was picked by comparing these seven
+  settings on the 30 questions it is scored on, so 73% and 97% are best-of-seven figures and likely a
+  little optimistic. A held-out set of questions, written after the choice, would give an unbiased
+  figure.
 
 **multilingual-e5-small with dense retrieval is now the default.** It ties hybrid bge-m3 for the best
 answer accuracy, has the highest Hit@1 and MRR at 30-second windows, needs no fusion step, and is a
