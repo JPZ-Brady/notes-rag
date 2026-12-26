@@ -4,9 +4,10 @@ English | [中文](README.zh-CN.md)
 
 [![tests](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml/badge.svg)](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml)
 
-Question answering over lecture recordings with timestamped citations. Every sentence of an answer
-cites the course, date and time in the recording it is based on, so it can be checked against the
-source. Retrieval-augmented generation (RAG) is implemented directly on top of the
+Question answering over lecture recordings with timestamped citations. The model is told to cite, after
+every sentence, the course, date and time in the recording it is based on, so an answer can be checked
+against the source; it does so for most sentences, and `ask.py` lists the ones without a citation.
+Retrieval-augmented generation (RAG) is implemented directly on top of the
 [lecture-notes](https://github.com/JPZ-Brady/lecture-notes) pipeline, without a RAG framework, and
 evaluated on public MIT OpenCourseWare lectures.
 
@@ -63,7 +64,7 @@ lecture notes (JSON) + transcripts (SRT)
    index/ (chunks.json, embeddings.npy, meta.json)
         │  ask.py             top-k by cosine similarity → neighbouring 30 s windows added
         ▼                     → Claude (claude-haiku-5-5) answers only from the sources
-   answer + [COURSE date mm:ss] tag after every sentence, checked in code
+   answer with [COURSE date mm:ss] tags, checked in code; sentences without a tag are listed
 ```
 
 Design decisions:
@@ -74,8 +75,16 @@ Design decisions:
 - **Answers grounded only in the retrieved sources.** When no source answers the question directly,
   the model must say so and point to the closest source. `refusal_eval.py` measures both failure
   modes: refusing an answerable question and answering an unanswerable one.
-- **Citations verified in code.** A warning is printed for any citation that does not match a
-  retrieved source, and for any answer that has no citation and is not a refusal.
+- **Citations checked in code.** A warning is printed for any citation that does not match a retrieved
+  source, and for any answer that has no citation and is not a refusal. This checks that a cited source
+  was retrieved, not that it supports the sentence.
+- **A citation after every sentence is a request, not a guarantee.** In the 120 judged answers in
+  [`logs/2026-12-07-judged/`](logs/2026-12-07-judged/) (30 questions under 4 retrieval settings), every
+  answer has at least one citation, and 240 of 283 sentences (85%) have their own, leaving out sentences
+  that say the sources do not cover the question; 39 answers have a sentence without one. It is often a
+  short opening answer, with the citation on the detail after it, as in the last example above. `ask.py`
+  lists these sentences under the answer. The split into sentences is by punctuation, so the counts are
+  approximate.
 - **Time-overlap scoring.** A retrieved chunk counts as a hit when it comes from the correct lecture
   and its time span overlaps the reference span, so different window sizes can be compared on the
   same question set.
@@ -237,7 +246,7 @@ python sweep.py --group retrieval                        # BM25, hybrid, e5-smal
 python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # about $0.03
 python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
 python ask.py --index public_index --spotlight "What does s[::-1] do?"   # sources marked as data, not instructions
-python -m unittest -v test_notes_rag                     # 29 offline tests: no key, no model download
+python -m unittest -v test_notes_rag                     # 32 offline tests: no key, no model download
 
 # your own lectures (output of the lecture-notes pipeline)
 python load_notes.py --src ..\lecture-notes

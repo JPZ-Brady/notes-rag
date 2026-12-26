@@ -4,7 +4,7 @@
 
 [![tests](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml/badge.svg)](https://github.com/JPZ-Brady/notes-rag/actions/workflows/tests.yml)
 
-面向课堂录音的问答系统，回答带时间点出处：回答里的每一句话都注明依据的课程、日期和录音时间点，可以回到原始材料逐句核对。检索增强生成（RAG）直接建在 [lecture-notes](https://github.com/JPZ-Brady/lecture-notes) 流水线之上，没有使用 RAG 框架，并在 MIT OpenCourseWare 公开课上做了评测。
+面向课堂录音的问答系统，回答带时间点出处：提示词要求模型在每句话后面注明依据的课程、日期和录音时间点，方便回到原始材料核对；多数句子做到了，没标出处的句子由 `ask.py` 单独列出来。检索增强生成（RAG）直接建在 [lecture-notes](https://github.com/JPZ-Brady/lecture-notes) 流水线之上，没有使用 RAG 框架，并在 MIT OpenCourseWare 公开课上做了评测。
 
 **主要结果：**在 30 道题的公开评测上，把原来只能读 128 个 token 的嵌入模型（多语言 MiniLM）换成 multilingual-e5-small（512 个 token）后，在同一批块、同一个提示词下，Hit@1 从 53% 升到 73%，回答正确率从 87% 升到 97%（由大模型判分，详见[下文](#检索关键词混合检索与更长输入的嵌入模型)）。e5-small 现在是默认模型；它是在这同一批 30 道题上选出来的，所以这些数字可能略偏乐观。在我自己课堂笔记的 20 道题这个小样本上，无论用哪个嵌入模型，严格提示词对 11 道可回答的题都没有拒答，对 9 道无法回答的题也都没有硬答（[局限](#局限与后续工作)）。
 
@@ -52,14 +52,15 @@ Q23  For s = 'abcdefgh', what does the slice s[3:6] return?
    index/ (chunks.json, embeddings.npy, meta.json)
         │  ask.py             按余弦相似度取前 k 个 → 补上前后相邻的 30 秒窗口
         ▼                     → Claude (claude-haiku-5-5) 只根据这些资料回答
-   回答 + 每句话后面一个 [课程 日期 分:秒] 标签，由代码检查
+   带 [课程 日期 分:秒] 标签的回答，标签由代码检查，没有标签的句子会列出来
 ```
 
 设计决策：
 
 - **检索用小块，生成用更宽的上下文。**检索以 30 秒的字幕窗口为单位；每个命中的窗口连同前后相邻的窗口一起交给模型。
 - **回答只依据检索到的资料。**没有资料能直接回答时，模型必须明确说明，并指出最接近的资料。`refusal_eval.py` 同时统计两类错误：拒答了可回答的问题，以及回答了无法回答的问题。
-- **出处由代码核对。**出处与检索到的资料对不上，或者回答既没有出处、也不是拒答，都会打印警告。
+- **出处由代码核对。**出处与检索到的资料对不上，或者回答既没有出处、也不是拒答，都会打印警告。这只能查出“标的资料是不是检索到的”，查不出“这段资料是否真的支持这句话”。
+- **“每句都标出处”是对模型的要求，不是保证。**在 [`logs/2026-12-07-judged/`](logs/2026-12-07-judged/) 的 120 个判过分的回答里（30 道题 × 4 种检索设置），每个回答都至少有一处出处；283 句话里有 240 句（85%）自带出处（不算“资料里没有”这类句子），39 个回答里有没标出处的句子。没标的往往是开头那句简短的回答，出处标在后面展开的那句上，上面最后一个例子就是这样。`ask.py` 会在回答下面列出这些句子。句子按标点切分，所以这几个数是近似值。
 - **按时间重叠评分。**检索到的块来自正确的那一讲，且时间段与参考答案的时间段有重叠，即记为命中。这样不同大小的窗口可以在同一套题上比较。
 - **不用框架实现混合检索。**`bm25.py` 按关键词打分（中文切成相互重叠的两字片段，不需要分词器），再用倒数排名融合（RRF）合并关键词和向量两份排名，两种分数不必换算到同一尺度。`search.py`、`ask.py`、`eval.py` 都支持 `--mode dense | bm25 | hybrid`。
 
@@ -154,7 +155,7 @@ python sweep.py --group retrieval                        # BM25、混合检索�
 python sweep.py --group retrieval --judge --only "Baseline" "multilingual-e5-small"   # 约 $0.03
 python ask.py --index public_index --mode hybrid "What does s[::-1] do?"
 python ask.py --index public_index --spotlight "What does s[::-1] do?"   # 资料标成数据而不是指令
-python -m unittest -v test_notes_rag                     # 29 个离线测试：不需要 Key，也不下载模型
+python -m unittest -v test_notes_rag                     # 32 个离线测试：不需要 Key，也不下载模型
 
 # 你自己的课（lecture-notes 流水线的输出）
 python load_notes.py --src ..\lecture-notes
