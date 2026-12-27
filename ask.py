@@ -150,6 +150,28 @@ def check_citations(answer, tags):
     return []
 
 
+def split_cited(answer):
+    """[(sentence, has a tag)] for every sentence that states something, so not "the sources do not cover this".
+
+    The prompt asks for a tag after every sentence, but nothing forces the model to do it. A tag counts for
+    the sentence it stands in or directly follows. Splitting is by punctuation, so the result is approximate."""
+    text = TAG.sub("\x00", answer)
+    text = re.sub(r"""([.!?]["”')*`]*)\s+(?![a-z])|([。！？]["”’）*`]*)\s*""", lambda m: (m[1] or m[2]) + "\n", text)
+    paired = text.count('"') % 2 == 0  # with an odd number, nobody can say which quotation is still open
+    found = []
+    for part in text.split("\n"):
+        rest = part.lstrip("\x00 ,;")
+        if found and part.lstrip().startswith("\x00") and not rest[:1].islower():
+            found[-1][1] = True  # "It returns def. [tag] The next ..."; but "[tag] is the closest" keeps its tag
+            part = rest
+        if paired and found and found[-1][0].count('"') % 2:  # still inside a quotation
+            found[-1][0] += " " + part
+            found[-1][1] |= "\x00" in part
+        elif re.search(r"[^\W\d_]", part):  # has a letter: not just the "2." of a list
+            found.append([part.strip(), "\x00" in part])
+    return [(s.replace("\x00", "[…]"), tagged) for s, tagged in found if not is_no_answer(s)]
+
+
 def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index", mode="dense", rerank=None,
         model=MODEL, spotlight=False):
     """Retrieve k chunks, ask Claude, return a dict with answer, sources, warnings and cost.
@@ -178,13 +200,20 @@ def ask(client, question, k=5, expand=True, prompt="strict", index_dir="index", 
     price_in, price_out = PRICES[model]
     cost = (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000
     return {"question": question, "answer": answer, "ctx": ctx, "sources": sources, "warnings": warnings,
+            "uncited": [s for s, tagged in split_cited(answer) if not tagged],
             "no_answer": is_no_answer(answer), "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens, "cost": cost, "model": model, "stop_reason": resp.stop_reason}
 
 
+def uncited_lines(r):
+    if not r["uncited"]:
+        return []
+    return [f"没标出处的句子（{len(r['uncited'])} 句，依据可能在相邻句子的出处里，请自己核对）："] + [f"  · {s}" for s in r["uncited"]]
+
+
 def show(r):
     print(f"\n回答：\n{r['answer'] or '（没有文字）'}")
-    for w in r["warnings"]:
+    for w in r["warnings"] + uncited_lines(r):
         print(w)
     print("\n出处：")
     for x in r["sources"]:
@@ -214,7 +243,7 @@ def ask_file(client, path, out, **kw):
         total += r["cost"]
         for w in r["warnings"]:
             print("  " + w)
-        answer = r["answer"] + "".join(f"\n{w}" for w in r["warnings"])
+        answer = "\n".join([r["answer"]] + r["warnings"] + uncited_lines(r))
         refs = "<br>".join(where_of(x["chunk"]) for x in r["sources"])
         rows.append(f"| {cell(q)} | {cell(answer)} | {refs} |  |")
     with open(out, "w", encoding="utf-8") as f:

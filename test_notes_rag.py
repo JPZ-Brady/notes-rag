@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -285,6 +286,31 @@ class CitationTests(IndexFixture):
         self.assertTrue(ask.check_citations("It returns def.", tags))
         self.assertEqual(ask.check_citations("The sources do not cover this.", tags), [])
 
+    def test_sentences_without_a_citation_are_listed(self):
+        t = "[MIT6001 2016-09-03 00:31]"
+        def uncited(answer):
+            return [s for s, tagged in ask.split_cited(answer) if not tagged]
+        self.assertEqual(uncited(f"It returns def {t}. It stops before index 6. {t}"), [])
+        self.assertEqual(uncited(f"The slice returns 'def'. It starts at index 3 {t}."), ["The slice returns 'def'."])
+        self.assertEqual(uncited(f'He said "it does two things. One, it calculates." {t}'), [])
+        self.assertEqual(uncited(f'He asked "are we close enough?" and went on {t}.'), [])
+        self.assertEqual(uncited(f"They describe no algorithm. {t} is the closest."), ["They describe no algorithm."])
+        self.assertEqual(uncited(f"1. A label {t}\n2. No tag here.\n"), ["No tag here."])
+        # one quotation mark without a partner must not hide the sentences after it
+        self.assertEqual(uncited(f'It prints the character ". Strings are immutable. Tuples are ordered {t}.'),
+                         ['It prints the character ".', "Strings are immutable."])
+        self.assertEqual(uncited(f"切片返回 def。{t}它不包含第 6 位。The sources do not cover this."), ["它不包含第 6 位。"])
+
+    def test_readme_figure_for_cited_sentences(self):
+        # README, design decisions: how often the model really puts a tag, in the 120 judged answers
+        answers = []
+        for f in sorted(Path(ask.__file__).parent.glob("logs/2026-12-07-judged/*.jsonl")):
+            answers += [json.loads(line)["answer"] for line in f.read_text(encoding="utf-8").splitlines()]
+        tagged = [t for a in answers for _, t in ask.split_cited(a)]
+        self.assertEqual((len(answers), sum(tagged), len(tagged)), (120, 240, 283))
+        self.assertEqual(sum(not all(t for _, t in ask.split_cited(a)) for a in answers), 39)
+        self.assertTrue(all(ask.TAG.search(a) for a in answers))
+
     def test_prompt_lists_every_source_under_its_tag(self):
         ctx = ask.contexts(build_index.search("bisection", 2, self.index), False, self.index)
         system, user = ask.build_prompt("q?", ctx)
@@ -355,6 +381,19 @@ class SpotlightTests(IndexFixture):
         self.assertIn(ask.SPOTLIGHT, req["system"])
         self.assertAlmostEqual(r["cost"], (1000 * 2.00 + 100 * 10.00) / 1e6)
         self.assertEqual(r["warnings"], [])
+
+    def test_uncited_sentences_reach_the_screen_and_the_results_file(self):
+        client = FakeClient("The slice returns def. It starts at index 3 [MIT6001 2016-09-03 00:31].")
+        kw = {"k": 2, "index_dir": self.index, "mode": "bm25"}
+        with mock.patch("builtins.print") as printed:
+            ask.show(ask.ask(client, "slicing s 3 to 6", **kw))
+            questions, out = Path(self.tmp.name, "q.txt"), Path(self.tmp.name, "out.md")
+            questions.write_text("slicing s 3 to 6\n", encoding="utf-8")
+            ask.ask_file(client, questions, out, **kw)
+        screen = "\n".join(str(c.args[0]) for c in printed.call_args_list)
+        self.assertIn("  · The slice returns def.", screen)
+        self.assertNotIn("  · It starts", screen)
+        self.assertIn("没标出处的句子（1 句", out.read_text(encoding="utf-8"))
 
     def test_spotlight_id_is_new_for_every_question(self):
         client = FakeClient()
